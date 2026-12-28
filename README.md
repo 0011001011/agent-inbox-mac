@@ -68,3 +68,7 @@ Use `scripts/bundle release` to build without installing. To regenerate screensh
 The native client verifies the local server session, listens to `/api/inbox/events` and refreshes `/api/inbox/threads` with `machines=1`. WebKit uses a nonpersistent profile. Web notifications are disabled in this window only. The app records IDs, timestamps and priority levels for deduplication, not notification text.
 
 To remove the app, disable launch at login, quit and move it to the Trash. Plannotator retains your conversations and machine links.
+
+## License
+
+[MIT](LICENSE) © 2026 0011001011.
