@@ -1,0 +1,74 @@
+#!/bin/bash
+# All three servers, messages, preferences and the WebKit profile are disposable. No real Inbox or SSH.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=$(command -v plannotator)
+lab=$(mktemp -d "${TMPDIR:-/tmp}/agent-inbox.XXXXXXXX")
+echo "Lab: $lab"
+cleanup() {
+    for pid in "${client:-}" "${local_pid:-}" "${alpha:-}" "${beta:-}"; do
+        if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    done
+    if [[ ${KEEP_LAB:-0} != 1 ]]; then rm -rf "$lab"; fi
+}
+trap cleanup EXIT
+app="$lab/Agent Inbox Lab.app/Contents"
+mkdir -p "$app/MacOS" "$lab/work"
+cp Resources/Info.plist "$app/Info.plist"
+plutil -replace CFBundleIdentifier -string com.sofian.AgentInboxLab "$app/Info.plist"
+plutil -replace CFBundleDisplayName -string 'Agent Inbox Lab' "$app/Info.plist"
+files=()
+for f in Sources/AgentInbox/*.swift; do [[ $f == */Main.swift ]] || files+=("$f"); done
+swiftc -parse-as-library -swift-version 6 "${files[@]}" scripts/Smoke.swift -o "$app/MacOS/AgentInbox"
+codesign --force --sign - "$lab/Agent Inbox Lab.app"
+cd "$lab/work"
+isolated() {
+    local name=$1; shift
+    /usr/bin/env -i HOME="$lab/$name" PLANNOTATOR_DATA_DIR="$lab/$name/store" PLANNOTATOR_MACHINE_NAME="$name" \
+        PATH=/usr/bin:/bin:/usr/sbin:/sbin "$cli" inbox "$@"
+}
+start_server() {
+    local name=$1
+    mkdir -p "$lab/$name"
+    /usr/bin/env -i HOME="$lab/$name" PLANNOTATOR_DATA_DIR="$lab/$name/store" PLANNOTATOR_MACHINE_NAME="$name" \
+        PATH=/usr/bin:/bin:/usr/sbin:/sbin "$cli" inbox --no-open --no-connect >>"$lab/log" 2>&1 & server=$!
+    for _ in {1..100}; do
+        if [[ $(plutil -extract pid raw "$lab/$name/store/inbox/inbox.json" 2>/dev/null || true) == "$server" ]]; then return; fi
+        sleep .1
+    done
+    kill "$server" 2>/dev/null || true
+    echo "Test Inbox failed to start" >&2; exit 1
+}
+start_server Local; local_pid=$server
+start_server Alpha; alpha=$server
+start_server Beta; beta=$server
+for name in Alpha Beta; do
+    port=$(plutil -extract port raw "$lab/$name/store/inbox/inbox.json")
+    offer=$(isolated "$name" link --offer 2>/dev/null)
+    isolated Local link "$offer" --one-way --address "127.0.0.1:$port" >/dev/null
+    unset offer
+done
+"$app/MacOS/AgentInbox" "$lab" & client=$!
+signal() {
+    for _ in {1..380}; do
+        if [[ -f $lab/$1 ]]; then return; fi
+        if ! kill -0 "$client" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    echo "Missing step: $1" >&2; exit 1
+}
+signal closed
+isolated Alpha call send_message '{"subject":"Booking price","body":":::question\nShould we keep the original price?\n\nStopped: The migration needs a pricing rule for existing bookings.\n\n- [ ] Keep the original price\n- [ ] Apply the new rate\n:::"}' >/dev/null
+isolated Beta call send_message '{"subject":"Booking migration","body":":::plan\nUpdate the rate table\nGoal: Keep invoices consistent.\n1. List current rates\n2. Verify the changes\n:::"}' >/dev/null
+signal offline
+kill "$alpha"; wait "$alpha" || true; alpha=
+signal two
+isolated Beta call send_message '{"subject":"Beta online","body":"Verification complete."}' >/dev/null
+signal reconnect
+start_server Alpha; alpha=$server
+signal restart
+kill "$local_pid"; wait "$local_pid" || true; local_pid=
+start_server Local; local_pid=$server
+isolated Local call send_message '{"subject":"After restart","body":"The report is ready."}' >/dev/null
+wait "$client"; client=
+test -f "$lab/success"

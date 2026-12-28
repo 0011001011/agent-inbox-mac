@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-release}
+case "$mode" in debug|release) ;; *) exit 2 ;; esac
+swift build -c "$mode"
+bin=$(swift build -c "$mode" --show-bin-path)
+root="$PWD/.build/package/$mode"
+app="$root/Agent Inbox.app"
+mkdir -p "$root/Inbox.iconset" "$app/Contents/MacOS" "$app/Contents/Resources"
+/usr/bin/swift scripts/icon.swift "$root/Inbox.iconset"
+iconutil -c icns "$root/Inbox.iconset" -o "$app/Contents/Resources/Inbox.icns"
+cp Resources/Info.plist "$app/Contents/"
+if [[ $mode == debug ]]; then
+    plutil -replace CFBundleIdentifier -string com.sofian.AgentInboxLab "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string 'Agent Inbox Lab' "$app/Contents/Info.plist"
+fi
+install -m 755 "$bin/AgentInbox" "$app/Contents/MacOS/AgentInbox"
+codesign --force --sign "${SIGN_IDENTITY:--}" --options runtime "$app"
+codesign --verify --strict "$app"
+echo "$app"

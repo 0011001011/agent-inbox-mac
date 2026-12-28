@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest="$HOME/Applications/Agent Inbox.app"
+if [[ -L $dest ]] || { [[ -e $dest ]] && [[ $(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist") != com.sofian.AgentInbox ]]; }; then
+    echo 'Another app already exists at this location.' >&2; exit 1
+fi
+if pgrep -f '/Agent Inbox.app/Contents/MacOS/AgentInbox' >/dev/null; then
+    echo 'Quit Agent Inbox with ⌘Q before updating.' >&2; exit 1
+fi
+scripts/bundle release
+mkdir -p "$HOME/Applications"
+stage=$(mktemp -d "$HOME/Applications/.agent-inbox.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+ditto '.build/package/release/Agent Inbox.app' "$stage/new.app"
+codesign --verify --strict "$stage/new.app"
+if [[ -e $dest ]]; then mv "$dest" "$stage/old.app"; fi
+if ! mv "$stage/new.app" "$dest"; then
+    if [[ -d $stage/old.app ]]; then trap - EXIT; mv "$stage/old.app" "$dest"; fi
+    exit 1
+fi
+echo "Installed: $dest"
